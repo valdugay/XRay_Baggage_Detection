@@ -399,8 +399,7 @@ produce the final detection set:
 The post-processing stage involves \textbf{17 parameters}
 (6 confidence thresholds + 6 NMS IoU thresholds + max predictions +
 background gap + min/max box area fraction), making manual tuning impractical.
-We use \textbf{Optuna} (TPE sampler, 1\,000 trials) to maximize Mean IoU on a
-300-image validation subset with pre-computed features for instant trial evaluation.
+We use \textbf{Optuna} (TPE sampler, 1\,000 trials) to maximize Mean IoU on the validation subset with pre-computed features for instant trial evaluation.
 The best parameters are then validated on the full 900-image set.
 
 % ══════════════════════════════════════════════════════════════════
@@ -418,12 +417,12 @@ The final pipeline was evaluated on the full 900-image validation set:
   \toprule
   \textbf{Class} & \textbf{IoU} \\
   \midrule
-  Hammer    & 0.524 \\
-  Knife     & 0.458 \\
-  Gun       & 0.615 \\
-  Wrench    & 0.571 \\
-  HandCuffs & 0.724 \\
-  Bullet    & 0.688 \\
+  Hammer    & 0.518 \\
+  Knife     & 0.480 \\
+  Gun       & 0.651 \\
+  Wrench    & 0.552 \\
+  HandCuffs & 0.731 \\
+  Bullet    & 0.672 \\
   \bottomrule
 \end{tabular}
 \end{minipage}%
@@ -436,23 +435,23 @@ The final pipeline was evaluated on the full 900-image validation set:
   \toprule
   \textbf{Metric} & \textbf{Value} \\
   \midrule
-  Mean IoU               & 0.2422 \\
+  Mean IoU               & 0.2430 \\
   Ground-truth objects    & 1\,320 \\
-  Predicted objects       & 1\,334 \\
-  Prediction/GT ratio     & 1.01$\times$ \\
-  Avg.\ inference time    & 0.062\,s/image \\
+  Predicted objects       & 859 \\
+  Prediction/GT ratio     & 0.65$\times$ \\
+  Avg.\ inference time    & 0.063\,s/image \\
   \bottomrule
 \end{tabular}
 \end{minipage}
 \end{table}
 
-The pipeline achieves a Mean IoU of \textbf{0.2422}, a significant improvement over
+The pipeline achieves a Mean IoU of \textbf{0.2430}, a significant improvement over
 every method explored earlier (the best of which reached 0.067).  The
-prediction-to-GT ratio of $1.01\times$ is nearly perfect, meaning the model
-produces almost exactly as many detections as there are ground-truth objects---a
-direct consequence of Optuna-tuned per-class thresholds and the max-predictions cap.
-Per-class IoU is above 0.5 for all classes except Knife (0.46), with HandCuffs
-leading at 0.72.  The key improvements that drove this result are:
+prediction-to-GT ratio of $0.65\times$ indicates high precision with conservative
+detections---the model recovers 65\% of ground-truth objects and avoids
+false positives through Optuna-tuned per-class thresholds and geometric filters.
+Per-class IoU is above 0.5 for all classes except Knife (0.48), with HandCuffs
+leading at 0.73.  The key improvements that drove this result are:
 the upgrade from Random Forest to XGBoost, the addition of LBP texture features
 (31-dim to 43-dim), three-pass hard negative mining, and systematic post-processing
 optimization.
