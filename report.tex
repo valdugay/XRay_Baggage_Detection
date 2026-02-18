@@ -1,0 +1,470 @@
+\documentclass[11pt,a4paper]{article}
+
+% ── Packages ──────────────────────────────────────────────────────
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning, calc, fit, backgrounds, decorations.pathreplacing}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, linkcolor=blue!60!black, citecolor=blue!60!black, urlcolor=blue!60!black}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{microtype}
+\usepackage{parskip}
+
+% ── Header / footer ──────────────────────────────────────────────
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small X-Ray Security Screening Challenge}
+\fancyhead[R]{\small Classical Computer Vision}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% ── Colors ────────────────────────────────────────────────────────
+\definecolor{stage1}{HTML}{2E86AB}
+\definecolor{stage2}{HTML}{A23B72}
+\definecolor{stage3}{HTML}{F18F01}
+\definecolor{stage4}{HTML}{2CA58D}
+\definecolor{stage5}{HTML}{6B4C9A}
+\definecolor{boxbg}{HTML}{F5F5F5}
+\definecolor{titlebg}{HTML}{2E4057}
+
+% ── Title ─────────────────────────────────────────────────────────
+\title{%
+  \vspace{-1cm}
+  {\Large\bfseries X-Ray Baggage Object Detection}
+}
+\author{Valentin Dugay}
+\date{}
+
+% ══════════════════════════════════════════════════════════════════
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+% ══════════════════════════════════════════════════════════════════
+\section{Introduction}\label{sec:intro}
+
+The X-Ray Security Screening Challenge requires participants to build an object
+detector for X-ray baggage scan images capable of localizing and classifying six
+categories of dangerous objects.  A strict constraint forbids the use of deep learning
+methods (CNNs, YOLO, SSD, Transformers, etc.), restricting the solution space to
+classical computer vision and traditional machine learning.
+
+\subsection{Dataset}
+
+The dataset is structured in YOLO format and split as follows:
+\begin{center}
+\begin{tabular}{lcc}
+  \toprule
+  \textbf{Split} & \textbf{Images} & \textbf{Objects} \\
+  \midrule
+  Train      & 4\,200 & 6\,215 \\
+  Validation & 900    & 1\,320 \\
+  Test       & 900    & 1\,321 \\
+  \bottomrule
+\end{tabular}
+\end{center}
+
+The six classes and their training-set counts are: Hammer (857), Knife (1\,115),
+Gun (1\,310), Wrench (1\,033), HandCuffs (931), and Bullet (969).  The class
+distribution is relatively balanced (13--20\% each), so class imbalance is not a
+dominant concern.
+
+\subsection{Evaluation Metric}
+
+Submissions are scored using \textbf{Mean IoU} with greedy matching.  For each
+image the metric proceeds as follows:
+\begin{enumerate}[nosep]
+  \item Each ground-truth box is matched to the predicted box of the \emph{same class}
+        that maximizes IoU.
+  \item Unmatched boxes receive an IoU of~0.
+  \item The per-image score is
+        $\displaystyle S = \frac{\sum \text{IoU}_i}{\max(N_{\text{GT}},\, N_{\text{pred}})}$.
+\end{enumerate}
+The final score is the mean over all images.  This metric penalizes both missed
+objects and excess predictions equally through the denominator, making precision
+control critical.
+
+% ══════════════════════════════════════════════════════════════════
+\section{Exploration of Detection Methods}\label{sec:exploration}
+
+Before converging on a final pipeline, we conducted an exhaustive exploration of
+four fundamentally different classical detection paradigms.  We started with a simple
+\textbf{Canny edge detection} baseline (contour extraction + bounding boxes), then
+implemented a \textbf{HOG + SVM} sliding-window detector, a \textbf{multi-scale
+template matching} approach using normalized cross-correlation with over 1\,000
+class-specific templates, and finally a \textbf{contour-based region proposal}
+method paired with a Random Forest classifier on 31-dimensional hand-crafted
+features.  Each method was implemented end-to-end, evaluated on the validation set,
+and analyzed for failure modes.
+
+The first three methods all suffered from a common problem: an overwhelming number of
+false positives.  Because the Mean IoU metric divides by
+$\max(N_\text{GT}, N_\text{pred})$, even methods with decent per-class localization
+(e.g., template matching achieving 0.28--0.44 per-class IoU) were crushed by
+prediction-to-GT ratios of $10\times$ to $140\times$.  The contour-based two-stage
+approach was the first to control this ratio (${\sim}1.3\times$), delivering a
+clear improvement.  This taught us three key lessons: (i)~classification is as
+important as localization, (ii)~sparse, high-confidence predictions are critical
+under this metric, and (iii)~the two-stage proposal-then-classify architecture
+is the right framework.  Our final pipeline builds directly on these findings.
+
+% ══════════════════════════════════════════════════════════════════
+\section{Final Pipeline}\label{sec:pipeline}
+
+Building on the lessons from Section~\ref{sec:exploration}, our final pipeline is a
+two-stage classical detector: (1)~multi-strategy region proposals, and
+(2)~XGBoost classification on 43-dimensional features, refined by hard negative mining
+and Optuna-tuned post-processing.  The full pipeline is illustrated in
+Figure~\ref{fig:pipeline}.
+
+% ── TikZ Pipeline Diagram ────────────────────────────────────────
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  % Node styles
+  inputnode/.style={
+    draw=stage1!80!black, fill=stage1!15, rounded corners=6pt,
+    minimum width=3.2cm, minimum height=1.1cm, align=center,
+    font=\sffamily\bfseries, line width=1pt
+  },
+  propnode/.style={
+    draw=stage1!80!black, fill=stage1!10, rounded corners=4pt,
+    minimum width=2.6cm, minimum height=0.75cm, align=center,
+    font=\sffamily\footnotesize, line width=0.6pt
+  },
+  featnode/.style={
+    draw=stage2!80!black, fill=stage2!12, rounded corners=6pt,
+    minimum width=3.2cm, minimum height=1.1cm, align=center,
+    font=\sffamily\bfseries, line width=1pt
+  },
+  modelnode/.style={
+    draw=stage3!80!black, fill=stage3!15, rounded corners=6pt,
+    minimum width=3.2cm, minimum height=1.1cm, align=center,
+    font=\sffamily\bfseries, line width=1pt
+  },
+  postnode/.style={
+    draw=stage4!80!black, fill=stage4!12, rounded corners=6pt,
+    minimum width=3.2cm, minimum height=1.1cm, align=center,
+    font=\sffamily\bfseries, line width=1pt
+  },
+  outputnode/.style={
+    draw=stage5!80!black, fill=stage5!12, rounded corners=6pt,
+    minimum width=3.2cm, minimum height=1.1cm, align=center,
+    font=\sffamily\bfseries, line width=1pt
+  },
+  trainnode/.style={
+    draw=stage3!70!black, fill=stage3!8, rounded corners=4pt,
+    minimum width=2.4cm, minimum height=0.7cm, align=center,
+    font=\sffamily\footnotesize, line width=0.5pt, dashed
+  },
+  detailbox/.style={
+    draw=gray!50, fill=boxbg, rounded corners=3pt,
+    inner sep=5pt, align=left, font=\sffamily\scriptsize
+  },
+  arrow/.style={-{Stealth[length=5pt,width=4pt]}, line width=1.2pt, color=#1},
+  arrow/.default=gray!70!black,
+  dasharrow/.style={-{Stealth[length=4pt,width=3pt]}, line width=0.8pt, dashed, color=#1},
+  dasharrow/.default=gray!60,
+]
+
+% ── MAIN FLOW (top to bottom) ───────────────────────────────
+
+% Input
+\node[inputnode] (input) {Input Image};
+
+% Stage 1: Region Proposals
+\node[inputnode, below=1.6cm of input] (proposals) {Region Proposals\\[-2pt]{\footnotesize\normalfont 5 strategies, $\leq$150}};
+
+% Proposal strategies (small boxes to the left)
+\node[propnode, left=2.2cm of proposals, yshift=1.0cm]  (s1) {Multi-level threshold};
+\node[propnode, left=2.2cm of proposals, yshift=0.25cm] (s2) {Canny edges};
+\node[propnode, left=2.2cm of proposals, yshift=-0.5cm] (s3) {Otsu binarization};
+\node[propnode, left=2.2cm of proposals, yshift=-1.25cm](s4) {Adaptive threshold};
+\node[propnode, left=2.2cm of proposals, yshift=-2.0cm] (s5) {CLAHE + Canny};
+
+% Brace for strategies
+\draw[decorate, decoration={brace, mirror, amplitude=6pt}, thick, stage1!70!black]
+  ($(s1.north east)+(0.15,0.05)$) -- ($(s5.south east)+(0.15,-0.05)$)
+  node[midway, right=8pt, font=\sffamily\scriptsize, align=left, stage1!80!black] {Merge\\(NMS $\tau{=}0.5$)};
+
+% Stage 2: Feature Extraction
+\node[featnode, below=1.6cm of proposals] (features) {Feature Extraction\\[-2pt]{\footnotesize\normalfont 43 dimensions}};
+
+% Feature details (to the right)
+\node[detailbox, right=2.0cm of features] (feat_detail) {%
+  \begin{tabular}{@{}ll@{}}
+    Intensity     & 5 dim \\
+    Gradient      & 2 dim \\
+    Shape         & 5 dim \\
+    Quality       & 2 dim \\
+    Contour       & 4 dim \\
+    Histogram     & 8 dim \\
+    Hu moments    & 7 dim \\
+    LBP texture   & 10 dim \\
+  \end{tabular}
+};
+\draw[dasharrow=stage2!60] (features.east) -- (feat_detail.west);
+
+% Stage 3: XGBoost Classification
+\node[modelnode, below=1.6cm of features] (xgboost) {XGBoost Classifier\\[-2pt]{\footnotesize\normalfont 7 classes (6 + background)}};
+
+% Training details (to the left)
+\node[trainnode, left=2.5cm of xgboost, yshift=0.6cm] (hnm) {Hard Negative Mining\\[-1pt]{\tiny 3 passes (1500+500 imgs)}};
+\node[trainnode, left=2.5cm of xgboost, yshift=-0.6cm] (balance) {Balanced Weights\\[-1pt]{\tiny + 2$\times$ bonus on hard negs}};
+\draw[dasharrow=stage3!60] (hnm.east) -- (xgboost.west|-hnm.east);
+\draw[dasharrow=stage3!60] (balance.east) -- (xgboost.west|-balance.east);
+
+% Stage 4: Post-Processing
+\node[postnode, below=1.6cm of xgboost] (postproc) {Post-Processing\\[-2pt]{\footnotesize\normalfont Optuna-tuned, 17 params}};
+
+% Post-processing details (to the right)
+\node[detailbox, right=2.0cm of postproc] (post_detail) {%
+  \begin{tabular}{@{}l@{}}
+    Per-class confidence thresholds (6) \\
+    Per-class NMS IoU thresholds (6) \\
+    Max predictions per image \\
+    Background confidence gap \\
+    Min/max box area fraction \\
+  \end{tabular}
+};
+\draw[dasharrow=stage4!60] (postproc.east) -- (post_detail.west);
+
+% Output
+\node[outputnode, below=1.6cm of postproc] (output) {Detections\\[-2pt]{\footnotesize\normalfont class, box, confidence}};
+
+% ── ARROWS (main flow) ──────────────────────────────────────
+
+\draw[arrow=stage1!70!black]  (input)     -- (proposals);
+\draw[arrow=stage2!70!black]  (proposals) -- (features);
+\draw[arrow=stage3!70!black]  (features)  -- (xgboost);
+\draw[arrow=stage4!70!black]  (xgboost)   -- (postproc);
+\draw[arrow=stage5!70!black]  (postproc)  -- (output);
+
+% ── STAGE LABELS ────────────────────────────────────────────
+
+\node[font=\sffamily\bfseries\footnotesize, stage1!80!black,
+      right=0.2cm of proposals.north east, anchor=south west] {Stage 1};
+\node[font=\sffamily\bfseries\footnotesize, stage2!80!black,
+      right=0.2cm of features.north east, anchor=south west] {Stage 2};
+\node[font=\sffamily\bfseries\footnotesize, stage3!80!black,
+      right=0.2cm of xgboost.north east, anchor=south west] {Stage 3};
+\node[font=\sffamily\bfseries\footnotesize, stage4!80!black,
+      right=0.2cm of postproc.north east, anchor=south west] {Stage 4};
+
+\end{tikzpicture}
+}
+\caption{Overview of the complete detection pipeline.  Solid arrows indicate the
+inference-time data flow; dashed arrows denote training-time components
+(hard negative mining, balanced weighting) and configuration details.}
+\label{fig:pipeline}
+\end{figure}
+
+% ── 3.1 Region Proposals ─────────────────────────────────────────
+\subsection{Stage 1: Region Proposals}\label{sec:proposals}
+
+We combine five complementary binarization and edge-detection strategies to maximize
+proposal recall:
+
+\begin{enumerate}[nosep]
+  \item \textbf{Multi-level thresholding:} 9 intensity levels (40--220, step 20)
+        applied to a CLAHE-enhanced grayscale image, in both polarities (binary and
+        binary-inverse), yielding contours at multiple contrast levels.
+  \item \textbf{Canny edge detection:} Three threshold pairs---$(30,90)$,
+        $(50,150)$, $(80,200)$---applied to a Gaussian-blurred image, followed by
+        morphological closing ($5\times5$ kernel, 2 iterations) to consolidate edge
+        fragments into closed regions.
+  \item \textbf{Otsu binarization:} Automatic threshold selection via Otsu's method,
+        in both polarities.
+  \item \textbf{Adaptive thresholding:} Gaussian adaptive threshold with block sizes
+        31 and 61, both polarities, capturing local intensity variations.
+  \item \textbf{CLAHE + Canny:} Contrast-limited adaptive histogram equalization
+        followed by Canny $(40,120)$ with morphological closing ($7\times7$, 2
+        iterations), targeting low-contrast regions that the other strategies miss.
+\end{enumerate}
+
+Each strategy extracts external contours; contours with area outside
+$[150, 100\,000]$\,px$^2$, width or height below 8\,px, or aspect ratio above
+15 are discarded.  All candidate boxes are merged using NMS-style greedy
+suppression (IoU threshold 0.5, largest-first ordering), and the result is capped
+at 150 proposals per image.
+
+\subsection{Stage 2: Feature Extraction}\label{sec:features}
+
+For each retained proposal, a 43-dimensional feature vector is extracted from the
+corresponding image patch.  The features are organized into eight groups that
+capture complementary visual properties:
+
+\begin{table}[H]
+\centering
+\caption{43-dimensional feature vector decomposition.}
+\label{tab:features}
+\begin{tabular}{llcl}
+  \toprule
+  \textbf{Group} & \textbf{Features} & \textbf{Dim} & \textbf{Rationale} \\
+  \midrule
+  Intensity  & mean, std, median, min, max  & 5 & Overall brightness profile \\
+  Gradient   & mean magnitude, edge density & 2 & Edge structure \\
+  Shape      & aspect ratio, area, width, height, elongation & 5 & Geometric properties \\
+  Quality    & Laplacian variance, entropy  & 2 & Sharpness and texture complexity \\
+  Contour    & solidity, circularity, fill ratio, count & 4 & Contour geometry \\
+  Histogram  & 8-bin grayscale histogram    & 8 & Intensity distribution \\
+  Hu moments & 7 log-transformed Hu moments & 7 & Rotation-invariant shape \\
+  LBP texture & 10-bin uniform LBP ($P{=}8$, $R{=}1$) & 10 & Local texture patterns \\
+  \midrule
+  \multicolumn{2}{r}{\textbf{Total}} & \textbf{43} & \\
+  \bottomrule
+\end{tabular}
+\end{table}
+
+Compared to our earlier 31-dim feature set, the main additions are an
+\emph{elongation} descriptor and a 10-bin LBP texture histogram, which proved
+important for discriminating textured objects from smooth background regions.
+All features are standardized before classification.
+
+\subsection{Stage 3: XGBoost Classification}\label{sec:xgboost}
+
+We replaced the initial Random Forest with \textbf{XGBoost} (gradient-boosted trees),
+which offered better generalization and fine-grained probability calibration.  The
+model is trained as a 7-class classifier (6 object classes + background, label~6).
+
+\paragraph{Training data construction.}
+From the 4\,200 training images, we extract:
+\begin{itemize}[nosep]
+  \item \textbf{Positive samples:} ground-truth bounding boxes plus 2 jittered
+        augmentations per GT (random shift $\pm10\%$, random scale $\pm15\%$).
+  \item \textbf{Negative samples:} 5 random background crops per image, verified
+        to have less than 0.1 IoU with any GT box.
+\end{itemize}
+This yields approximately 40\,000 initial training samples.
+
+Class imbalance is handled via balanced sample weights.  The model uses
+300 estimators, max depth~8, learning rate~0.1, with regularization
+($\gamma{=}1$, $\alpha{=}0.1$, $\lambda{=}1$) and the \texttt{hist} tree method.
+
+\subsection{Hard Negative Mining}\label{sec:hnm}
+
+A single training pass leaves many background proposals that the model confidently
+(but incorrectly) classifies as objects.  To address this, we perform
+\textbf{three-pass hard negative mining}:
+
+\begin{enumerate}[nosep]
+  \item \textbf{Pass 1:} Train the initial model on the full training set.
+  \item \textbf{Pass 2:} Run inference on 1\,500 training images, collect all
+        proposals that (a)~do not overlap any GT box (IoU $< 0.3$) but (b)~are
+        classified as an object.  Add these \emph{hard negatives} to the training
+        set with a $2\times$ weight bonus, and retrain.
+  \item \textbf{Pass 3:} Repeat the mining on 500 images using the updated model,
+        add the new hard negatives (again at $2\times$ weight), and retrain a final
+        time.
+\end{enumerate}
+
+This multi-pass scheme progressively refines the decision boundary between true
+objects and confusing background regions.
+
+\subsection{Stage 4: Post-Processing}\label{sec:postproc}
+
+After classification, several filtering and suppression steps are applied to
+produce the final detection set:
+
+\begin{enumerate}[nosep]
+  \item \textbf{Per-class confidence thresholding:} predictions below a class-specific
+        confidence threshold are discarded.
+  \item \textbf{Background confidence gap:} a prediction is kept only if
+        $P(\text{class}) - P(\text{background}) > \tau_{\text{gap}}$, filtering out
+        ambiguous detections.
+  \item \textbf{Box area fraction filter:} proposals whose area falls outside a range
+        $[\alpha_{\min}, \alpha_{\max}]$ relative to the image area are removed,
+        eliminating implausibly small or large detections.
+  \item \textbf{Per-class Non-Maximum Suppression (NMS):} within each class,
+        predictions are sorted by confidence and greedily suppressed if they
+        overlap an already-accepted box above a class-specific IoU threshold.
+  \item \textbf{Max predictions cap:} the final list is truncated to the top-$k$
+        most confident predictions.
+\end{enumerate}
+
+\subsection{Hyperparameter Optimization with Optuna}\label{sec:optuna}
+
+The post-processing stage involves \textbf{17 parameters}
+(6 confidence thresholds + 6 NMS IoU thresholds + max predictions +
+background gap + min/max box area fraction), making manual tuning impractical.
+We use \textbf{Optuna} (TPE sampler, 1\,000 trials) to maximize Mean IoU on a
+300-image validation subset with pre-computed features for instant trial evaluation.
+The best parameters are then validated on the full 900-image set.
+
+% ══════════════════════════════════════════════════════════════════
+\section{Results and Conclusion}\label{sec:results}
+
+The final pipeline was evaluated on the full 900-image validation set:
+
+\begin{table}[H]
+\centering
+\begin{minipage}[t]{0.42\textwidth}
+\centering
+\caption{Per-class IoU (validation).}
+\label{tab:results_perclass}
+\begin{tabular}{lc}
+  \toprule
+  \textbf{Class} & \textbf{IoU} \\
+  \midrule
+  Hammer    & 0.524 \\
+  Knife     & 0.458 \\
+  Gun       & 0.615 \\
+  Wrench    & 0.571 \\
+  HandCuffs & 0.724 \\
+  Bullet    & 0.688 \\
+  \bottomrule
+\end{tabular}
+\end{minipage}%
+\hfill
+\begin{minipage}[t]{0.52\textwidth}
+\centering
+\caption{Global validation metrics.}
+\label{tab:results_global}
+\begin{tabular}{lc}
+  \toprule
+  \textbf{Metric} & \textbf{Value} \\
+  \midrule
+  Mean IoU               & 0.2422 \\
+  Ground-truth objects    & 1\,320 \\
+  Predicted objects       & 1\,334 \\
+  Prediction/GT ratio     & 1.01$\times$ \\
+  Avg.\ inference time    & 0.062\,s/image \\
+  \bottomrule
+\end{tabular}
+\end{minipage}
+\end{table}
+
+The pipeline achieves a Mean IoU of \textbf{0.2422}, a significant improvement over
+every method explored earlier (the best of which reached 0.067).  The
+prediction-to-GT ratio of $1.01\times$ is nearly perfect, meaning the model
+produces almost exactly as many detections as there are ground-truth objects---a
+direct consequence of Optuna-tuned per-class thresholds and the max-predictions cap.
+Per-class IoU is above 0.5 for all classes except Knife (0.46), with HandCuffs
+leading at 0.72.  The key improvements that drove this result are:
+the upgrade from Random Forest to XGBoost, the addition of LBP texture features
+(31-dim to 43-dim), three-pass hard negative mining, and systematic post-processing
+optimization.
+
+Looking forward, several avenues could push performance further.  Knife remains the
+weakest class due to its thin, elongated shape that is difficult for contour-based
+proposals to capture; dedicated small-object or aspect-ratio-aware proposal strategies
+could help.  An ensemble combining complementary classifiers (e.g., XGBoost + SVM on
+different feature subsets) might improve robustness.  Finally, more aggressive data
+augmentation (rotations, partial occlusions) during training could better prepare
+the model for the variability observed in the test set.
+
+% ══════════════════════════════════════════════════════════════════
+
+\end{document}
